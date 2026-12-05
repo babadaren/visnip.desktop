@@ -68,6 +68,7 @@ private:
         QDateTime capturedAt;
         QString answer;
         QString error;
+        QString phase;
         qint64 elapsedMs = 0;
         bool running = false;
         bool reasoning = false;

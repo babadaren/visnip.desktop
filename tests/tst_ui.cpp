@@ -37,6 +37,7 @@
 #include <QKeySequenceEdit>
 #include <QSignalSpy>
 #include <QPlainTextEdit>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -418,7 +419,20 @@ private slots:
         QTemporaryDir temp;
         QVERIFY(temp.isValid());
         const ScopedSettingsFile settingsFile(temp.filePath(QStringLiteral("settings.ini")));
+        const QString knowledgeFile = temp.filePath(QStringLiteral("lore.md"));
+        const QString quizFile = temp.filePath(QStringLiteral("quiz.md"));
+        {
+            QFile file(knowledgeFile);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QStringLiteral("# 逆水寒剧情\n\n## 人物\n\n顾惜朝出身烟花巷陌。\n").toUtf8());
+        }
+        {
+            QFile file(quizFile);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QStringLiteral("# 科举题库\n\n## 上元\n\n上元是农历正月十五。\n").toUtf8());
+        }
         AppConfig config;
+        config.mutableSettings().question.knowledgeFiles = {knowledgeFile, quizFile};
         SettingsDialog dialog(&config);
         dialog.showPage(SettingsDialog::Page::Question);
         auto* nav = dialog.findChild<QListWidget*>(QStringLiteral("VisnipSettingsNav"));
@@ -432,9 +446,39 @@ private slots:
         auto* scope = dialog.findChild<QLineEdit*>(QStringLiteral("VisnipSettingsQuestionScope"));
         auto* prompt = dialog.findChild<QPlainTextEdit*>(QStringLiteral("VisnipSettingsQuestionPrompt"));
         auto* reset = dialog.findChild<QPushButton*>(QStringLiteral("VisnipSettingsQuestionPromptReset"));
+        auto* knowledgeTitle =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeTitle"));
+        auto* knowledgeHint =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeHint"));
+        auto* addKnowledge =
+            dialog.findChild<QPushButton*>(QStringLiteral("VisnipSettingsQuestionKnowledgeAdd"));
+        auto* knowledgeFiles =
+            dialog.findChild<QWidget*>(QStringLiteral("VisnipSettingsQuestionKnowledgeFiles"));
+        auto* knowledgeEmpty =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeEmpty"));
+        auto* knowledgeStatus =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeStatus"));
         QVERIFY(format && url && key && model && scope && prompt && reset);
+        QVERIFY(knowledgeTitle && knowledgeHint && addKnowledge
+                && knowledgeFiles && knowledgeEmpty && knowledgeStatus);
         QCOMPARE(key->echoMode(), QLineEdit::Password);
         QCOMPARE(prompt->placeholderText(), Question::defaultPrompt());
+        QCOMPARE(knowledgeTitle->text(), QStringLiteral("剧情知识库"));
+        QVERIFY(knowledgeHint->text().contains(QStringLiteral("添加多个")));
+        QVERIFY(addKnowledge->isEnabled());
+        const auto fileRows = [knowledgeFiles]() {
+            return knowledgeFiles->findChildren<QWidget*>(
+                QStringLiteral("VisnipQuestionKnowledgeFileRow"),
+                Qt::FindDirectChildrenOnly);
+        };
+        QCOMPARE(fileRows().size(), 2);
+        QVERIFY(knowledgeEmpty->isHidden());
+        QVERIFY(knowledgeStatus->text().contains(QStringLiteral("已添加 2 个文件")));
+        QVERIFY(knowledgeStatus->text().contains(QStringLiteral("检索段落")));
+        const QList<QPushButton*> removeButtons =
+            dialog.findChildren<QPushButton*>(
+                QStringLiteral("VisnipSettingsQuestionKnowledgeRemove"));
+        QCOMPARE(removeButtons.size(), 2);
 
         format->setCurrentIndex(1);
         QCOMPARE(config.settings().question.apiFormat, QuestionApiFormat::Anthropic);
@@ -451,12 +495,93 @@ private slots:
         QCOMPARE(config.settings().question.customPrompt, QStringLiteral("只写答案"));
         reset->click();
         QVERIFY(config.settings().question.customPrompt.isEmpty());
+        removeButtons.first()->click();
+        QCOMPARE(config.settings().question.knowledgeFiles.size(), 1);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(fileRows().size(), 1);
+        const QList<QPushButton*> remainingRemove =
+            knowledgeFiles->findChildren<QPushButton*>(
+                QStringLiteral("VisnipSettingsQuestionKnowledgeRemove"));
+        QCOMPARE(remainingRemove.size(), 1);
+        remainingRemove.first()->click();
+        QVERIFY(config.settings().question.knowledgeFiles.isEmpty());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QCOMPARE(fileRows().size(), 0);
+        QVERIFY(!knowledgeEmpty->isHidden());
 
         dialog.showPage(SettingsDialog::Page::Hotkey);
         const QList<QKeySequenceEdit*> hotkeys =
             dialog.findChildren<QKeySequenceEdit*>(QStringLiteral("VisnipSettingsHotkeyEdit"));
         QCOMPARE(hotkeys.size(), 6);
         QCOMPARE(hotkeys.last()->keySequence(), QKeySequence(Qt::Key_F4));
+    }
+
+    void questionKnowledgeSettingsUseAVerticalFileList()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const ScopedSettingsFile settingsFile(temp.filePath(QStringLiteral("settings.ini")));
+        const QString loreFile = temp.filePath(QStringLiteral("lore.md"));
+        const QString quizFile = temp.filePath(QStringLiteral("quiz.md"));
+        for (const QString& path : {loreFile, quizFile}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QStringLiteral("# 资料\n\n## 测试\n\n这是一段可以检索的资料。\n")
+                           .toUtf8());
+        }
+        AppConfig config;
+        config.mutableSettings().question.knowledgeFiles = {loreFile, quizFile};
+        SettingsDialog dialog(&config);
+        dialog.resize(720, 760);
+        dialog.showPage(SettingsDialog::Page::Question);
+        dialog.show();
+        QCoreApplication::processEvents();
+
+        auto* title =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeTitle"));
+        auto* hint =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeHint"));
+        auto* add =
+            dialog.findChild<QPushButton*>(QStringLiteral("VisnipSettingsQuestionKnowledgeAdd"));
+        auto* files =
+            dialog.findChild<QWidget*>(QStringLiteral("VisnipSettingsQuestionKnowledgeFiles"));
+        auto* status =
+            dialog.findChild<QLabel*>(QStringLiteral("VisnipSettingsQuestionKnowledgeStatus"));
+        auto* scroll =
+            dialog.findChild<QScrollArea*>(QStringLiteral("VisnipQuestionScrollArea"));
+        QVERIFY(title && hint && add && files && status && scroll);
+        scroll->ensureWidgetVisible(status, 24, 24);
+        QCoreApplication::processEvents();
+
+        const int titleY = title->mapTo(&dialog, QPoint()).y();
+        const int hintY = hint->mapTo(&dialog, QPoint()).y();
+        const int addY = add->mapTo(&dialog, QPoint()).y();
+        const int filesY = files->mapTo(&dialog, QPoint()).y();
+        const int statusY = status->mapTo(&dialog, QPoint()).y();
+        QVERIFY(titleY < hintY);
+        QVERIFY(hintY < addY);
+        QVERIFY(addY < filesY);
+        QVERIFY(filesY < statusY);
+        QCOMPARE(files->findChildren<QWidget*>(
+                     QStringLiteral("VisnipQuestionKnowledgeFileRow"),
+                     Qt::FindDirectChildrenOnly).size(),
+                 2);
+        QVERIFY(files->width() >= 400);
+        const QList<QPushButton*> removeButtons =
+            files->findChildren<QPushButton*>(
+                QStringLiteral("VisnipSettingsQuestionKnowledgeRemove"));
+        QCOMPARE(removeButtons.size(), 2);
+        for (QPushButton* remove : removeButtons) {
+            const QPoint topLeft = remove->mapTo(&dialog, QPoint());
+            QVERIFY(remove->isVisible());
+            QVERIFY(topLeft.x() >= 0);
+            QVERIFY(topLeft.x() + remove->width() <= dialog.width());
+        }
+
+        const QString capturePath = qEnvironmentVariable("VISNIP_CAPTURE_SETTINGS");
+        if (!capturePath.isEmpty()) {
+            QVERIFY(dialog.grab().save(capturePath));
+        }
     }
 
     void translationSettingsPreserveLegacyAndCloudControls()

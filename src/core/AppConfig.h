@@ -7,6 +7,7 @@
 #include <QKeySequence>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 
 class QSettings;
 class QUrl;
@@ -196,6 +197,9 @@ struct QuestionSettings {
     QString customPrompt;
     // Appended to whichever prompt is used, e.g. "高中数学、大学物理".
     QString subjectScope;
+    // Optional UTF-8 Markdown documents. A non-empty list enables local
+    // OCR-based retrieval before the screenshot is sent to the model.
+    QStringList knowledgeFiles;
     // Maximum time without any data received, not the total answer time.
     int timeoutSeconds = 120;
     bool useSystemProxy = true;

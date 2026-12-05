@@ -46,6 +46,9 @@ Copy-Item -LiteralPath $ocr -Destination (Join-Path $package 'ocr') -Recurse
 foreach ($file in 'LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'CHANGELOG.md') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $package
 }
+$packageKnowledge = Join-Path $package 'docs\knowledge'
+New-Item -ItemType Directory -Force $packageKnowledge | Out-Null
+Copy-Item -Path (Join-Path $root 'docs\knowledge\*') -Destination $packageKnowledge
 $licenses = Join-Path $package 'licenses'
 New-Item -ItemType Directory -Force $licenses | Out-Null
 Copy-Item -Path (Join-Path $root 'third_party\licenses\*') -Destination $licenses

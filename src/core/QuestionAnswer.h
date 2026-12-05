@@ -14,10 +14,14 @@ class QJsonObject;
 
 namespace Visnip::Question {
 
+struct KnowledgeContext;
+
 // Built-in instructions used when the user has not written their own prompt.
 QString defaultPrompt();
-// The custom prompt (or the default one) plus the optional subject scope.
-QString systemPrompt(const QString& customPrompt, const QString& subjectScope);
+// The custom prompt (or the default one), optional subject scope, and optional
+// retrieved local-document evidence.
+QString systemPrompt(const QString& customPrompt, const QString& subjectScope,
+                     const KnowledgeContext* knowledge = nullptr);
 // Text sent next to the screenshot in the user turn.
 QString userInstruction();
 

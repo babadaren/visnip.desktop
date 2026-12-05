@@ -53,13 +53,15 @@ set(VISNIP_CORE_SOURCES
     src/core/OutputFilenamePattern.cpp
     src/core/PerfLog.cpp
     src/core/QuestionAnswer.cpp
+    src/core/QuestionKnowledge.cpp
     src/core/TranslationCompositor.cpp
     src/core/TranslationLanguage.cpp
 )
 
-# The question panel is also compiled straight into its tests, which then do
-# not need the rest of the UI library (OCR runtime, capture overlay).
+# The question panel is compiled straight into its tests. It includes the local
+# OCR transport used by imported knowledge documents, but not the capture UI.
 set(VISNIP_QUESTION_SOURCES
+    src/services/OcrService.cpp
     src/services/QuestionAnswerService.cpp
     src/ui/question/QuestionPanel.cpp
 )
@@ -77,7 +79,6 @@ set(VISNIP_UI_SOURCES
     src/services/OfflineResourceService.cpp
     src/services/ImageOutputService.cpp
     src/services/OcrPackDownloadService.cpp
-    src/services/OcrService.cpp
     src/services/TextTranslationService.cpp
     src/services/UpdateService.cpp
     src/ui/IconUtils.cpp
@@ -224,10 +225,11 @@ if(BUILD_TESTING)
         resources/visnip_assets.qrc
     )
     target_include_directories(visnip_question_tests PRIVATE src)
+    target_include_directories(visnip_question_tests PRIVATE third_party/onnxruntime/include)
     target_link_libraries(visnip_question_tests PRIVATE
         visnip_core Qt6::Concurrent Qt6::Widgets Qt6::Svg Qt6::Network Qt6::Test)
     if(WIN32)
-        target_link_libraries(visnip_question_tests PRIVATE dwmapi)
+        target_link_libraries(visnip_question_tests PRIVATE dwmapi user32)
     endif()
     visnip_enable_warnings(tests/tst_question.cpp)
     add_test(NAME visnip_question_tests COMMAND visnip_question_tests)

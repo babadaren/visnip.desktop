@@ -12,6 +12,7 @@ class QCloseEvent;
 class QShowEvent;
 class QLabel;
 class QKeySequenceEdit;
+class QVBoxLayout;
 class QTimer;
 
 namespace Visnip {
@@ -64,6 +65,9 @@ private:
     void addPage(Page pageId, const QString& title);
     void ensurePage(Page pageId);
     void resetPageCache();
+    void addQuestionKnowledgeFiles();
+    void removeQuestionKnowledgeFile(const QString& path);
+    void rebuildQuestionKnowledgeFiles();
     void refreshUpdateBadge();
     void scheduleSave(bool syncAutoStart = false);
     bool flushPendingSave();
@@ -78,6 +82,10 @@ private:
     QTimer* saveTimer_ = nullptr;
     QLabel* saveStatus_ = nullptr;
     QLabel* hotkeyStatus_ = nullptr;
+    QWidget* questionKnowledgeFiles_ = nullptr;
+    QVBoxLayout* questionKnowledgeFileRows_ = nullptr;
+    QLabel* questionKnowledgeEmpty_ = nullptr;
+    QLabel* questionKnowledgeStatus_ = nullptr;
     QList<QKeySequenceEdit*> hotkeyEdits_;
     bool savePending_ = false;
     bool autoStartSyncPending_ = false;

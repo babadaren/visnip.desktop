@@ -1,7 +1,10 @@
 #include "services/QuestionAnswerService.h"
 
 #include "core/PerfLog.h"
+#include "core/QuestionKnowledge.h"
+#include "services/OcrService.h"
 
+#include <QFileInfo>
 #include <QFutureWatcher>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
@@ -10,11 +13,15 @@
 #include <QNetworkRequest>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
+
 namespace Visnip {
 
 namespace {
 
 constexpr qsizetype kMaxErrorBodyBytes = 64 * 1024;
+constexpr qsizetype kKnowledgeContextCharacters = 12000;
+constexpr qsizetype kKnowledgeQueryCharacters = 5000;
 
 QString networkErrorMessage(QNetworkReply::NetworkError error, const QString& detail)
 {
@@ -86,20 +93,171 @@ QString QuestionAnswerService::configurationProblem(const QuestionSettings& sett
     if (settings.apiFormat == QuestionApiFormat::Anthropic && settings.apiKey.trimmed().isEmpty()) {
         return QStringLiteral("请先在设置中填写 API Key。");
     }
+    for (const QString& path : settings.knowledgeFiles) {
+        if (!QFileInfo(path).isFile()) {
+            return QStringLiteral("本地资料文件不存在：%1").arg(QFileInfo(path).fileName());
+        }
+    }
     return {};
 }
 
 bool QuestionAnswerService::isBusy() const
 {
-    return encoding_ || reply_;
+    return encoding_ || knowledgePending_ || reply_;
 }
 
 void QuestionAnswerService::ask(const QImage& image)
 {
     const QuestionSettings& settings = config_->settings().question;
+    if (!settings.knowledgeFiles.isEmpty()) {
+        startKnowledgeRequest(image);
+        return;
+    }
     start(image,
           Question::systemPrompt(settings.customPrompt, settings.subjectScope),
           Question::userInstruction());
+}
+
+void QuestionAnswerService::ensureKnowledgeOcr()
+{
+    if (ocr_) {
+        return;
+    }
+    ocr_ = new OcrService(this);
+    connect(ocr_, &OcrService::finished, this,
+            [this](quint64 revision, const QString&, const QVector<OcrTextLine>& lines,
+                   qint64 elapsedMs) {
+        if (!knowledgePending_ || revision != knowledgeOcrRevision_) {
+            return;
+        }
+        knowledgeOcrRevision_ = 0;
+        Perf::log(QStringLiteral("QuestionAnswer.knowledgeOcr lines=%1 elapsed=%2ms")
+                      .arg(lines.size()).arg(elapsedMs));
+        finishKnowledgeOcr(lines);
+    });
+    connect(ocr_, &OcrService::failed, this,
+            [this](quint64 revision, const QString&, const QString& message) {
+        if (!knowledgePending_ || revision != knowledgeOcrRevision_) {
+            return;
+        }
+        knowledgeOcrRevision_ = 0;
+        failKnowledgeFlow(QStringLiteral("本地资料检索失败：%1").arg(message));
+    });
+}
+
+void QuestionAnswerService::startKnowledgeRequest(const QImage& image)
+{
+    cancel();
+    const QuestionSettings& settings = config_->settings().question;
+    const QString problem = configurationProblem(settings);
+    if (!problem.isEmpty()) {
+        emit failed(problem);
+        return;
+    }
+    if (image.isNull()) {
+        emit failed(QStringLiteral("截图失败，没有可以发送的图片。"));
+        return;
+    }
+
+    const QString configuredPack = config_->settings().aiTranslate.fastOcrPackId;
+    const QString packId = configuredPack.trimmed().isEmpty()
+        ? QStringLiteral("general-v5")
+        : configuredPack;
+    QString missing;
+    if (!OcrService::assetsPresent(packId, &missing)) {
+        emit failed(QStringLiteral(
+            "已启用本地资料，但缺少题面 OCR 组件：%1。"
+            "请在「翻译」设置中下载 OCR 语言包，或关闭本地资料。")
+                        .arg(missing));
+        return;
+    }
+
+    ensureKnowledgeOcr();
+    knowledgePending_ = true;
+    knowledgeImage_ = image;
+    emit phaseChanged(QStringLiteral("正在识别题面并检索本地资料…"));
+    knowledgeOcrRevision_ = ocr_->recognize(image, packId);
+}
+
+void QuestionAnswerService::finishKnowledgeOcr(
+    const QVector<OcrTextLine>& recognized)
+{
+    QVector<OcrTextLine> lines = recognized;
+    std::stable_sort(lines.begin(), lines.end(),
+                     [](const OcrTextLine& left, const OcrTextLine& right) {
+                         if (left.box.top() != right.box.top()) {
+                             return left.box.top() < right.box.top();
+                         }
+                         return left.box.left() < right.box.left();
+                     });
+    QStringList visibleLines;
+    visibleLines.reserve(lines.size());
+    for (const OcrTextLine& line : std::as_const(lines)) {
+        if (!line.text.trimmed().isEmpty()) {
+            visibleLines.append(line.text);
+        }
+    }
+    const QString query =
+        Question::readingOrderQuery(visibleLines, kKnowledgeQueryCharacters);
+    if (query.isEmpty()) {
+        failKnowledgeFlow(QStringLiteral(
+            "未识别到题面文字，无法检索本地资料。请调整选区或关闭本地资料。"));
+        return;
+    }
+
+    const QuestionSettings& settings = config_->settings().question;
+    QString loadError;
+    const Question::MarkdownKnowledgeBase base =
+        Question::MarkdownKnowledgeBase::fromFiles(settings.knowledgeFiles, &loadError);
+    if (base.isEmpty()) {
+        failKnowledgeFlow(loadError.isEmpty()
+                              ? QStringLiteral("本地资料为空或无法解析。")
+                              : loadError);
+        return;
+    }
+    const Question::KnowledgeSelection selection =
+        base.retrieve(query, kKnowledgeContextCharacters, 10);
+
+    Question::KnowledgeContext knowledge;
+    knowledge.documentTitle = base.title().simplified().left(160);
+    knowledge.excerptsAvailable = !selection.isEmpty();
+    if (knowledge.excerptsAvailable) {
+        knowledge.outline = base.outline();
+        QStringList excerpts;
+        for (int index = 0; index < selection.chunks.size(); ++index) {
+            const Question::KnowledgeChunk& chunk = selection.chunks.at(index);
+            excerpts.append(QStringLiteral("### [资料 %1] %2\n%3")
+                                .arg(index + 1)
+                                .arg(chunk.heading, chunk.text));
+        }
+        knowledge.excerpts = excerpts.join(QStringLiteral("\n\n"));
+        knowledge.excerpts.replace(QStringLiteral("</local_reference>"),
+                                   QStringLiteral("<\\/local_reference>"));
+    }
+    Perf::log(QStringLiteral(
+                  "QuestionAnswer.knowledgeRetrieval query=%1 snippets=%2 best=%3 chars=%4")
+                  .arg(query.size())
+                  .arg(selection.chunks.size())
+                  .arg(selection.bestScore)
+                  .arg(knowledge.excerpts.size()));
+    emit phaseChanged(knowledge.excerptsAvailable
+                          ? QStringLiteral("已检索本地资料，正在请求模型…")
+                          : QStringLiteral("本地资料未命中，正在请求模型…"));
+
+    knowledgePending_ = false;
+    const QImage image = knowledgeImage_;
+    knowledgeImage_ = QImage();
+    start(image,
+          Question::systemPrompt(settings.customPrompt, settings.subjectScope,
+                                 &knowledge),
+          Question::userInstruction());
+}
+
+void QuestionAnswerService::failKnowledgeFlow(const QString& message)
+{
+    knowledgePending_ = false;
+    knowledgeImage_ = QImage();
+    emit failed(message);
 }
 
 void QuestionAnswerService::testConnection()
@@ -115,6 +273,12 @@ void QuestionAnswerService::cancel()
 {
     ++serial_;
     encoding_ = false;
+    knowledgePending_ = false;
+    knowledgeImage_ = QImage();
+    if (ocr_ && knowledgeOcrRevision_ != 0) {
+        ocr_->cancel(knowledgeOcrRevision_);
+    }
+    knowledgeOcrRevision_ = 0;
     releaseReply();
 }
 

@@ -243,6 +243,14 @@ QuestionPanel::QuestionPanel(AppConfig* config, QWidget* parent)
         }
         refreshStatus();
     });
+    connect(service_, &QuestionAnswerService::phaseChanged, this,
+            [this](const QString& phase) {
+        if (running_ < 0) {
+            return;
+        }
+        entries_[running_].phase = phase;
+        refreshStatus();
+    });
     connect(service_, &QuestionAnswerService::finished, this,
             [this](const QString& answer, bool truncated) {
         finishRunning(answer, QString(), truncated);
@@ -565,6 +573,7 @@ void QuestionPanel::finishRunning(const QString& answer, const QString& error, b
         entry.answer = answer;
     }
     entry.error = error;
+    entry.phase.clear();
     entry.truncated = truncated;
     entry.running = false;
     entry.reasoning = false;
@@ -632,7 +641,9 @@ void QuestionPanel::refreshStatus()
         const Entry& entry = entries_[current_];
         if (entry.running) {
             const QString elapsed = elapsedText(runTimer_.elapsed());
-            if (!entry.answer.isEmpty()) {
+            if (!entry.phase.isEmpty()) {
+                text = QStringLiteral("%1 %2").arg(entry.phase, elapsed);
+            } else if (!entry.answer.isEmpty()) {
                 text = QStringLiteral("正在作答… %1").arg(elapsed);
             } else if (entry.reasoning) {
                 text = QStringLiteral("思考中… %1").arg(elapsed);
@@ -662,6 +673,10 @@ void QuestionPanel::refreshStatus()
             text = askHotkeyText_.isEmpty()
                 ? QStringLiteral("点击「获取答案」截取选区当前的画面并解题。")
                 : QStringLiteral("点击「获取答案」或按 %1，截取选区当前的画面并解题。").arg(askHotkeyText_);
+            const QStringList files = config_->settings().question.knowledgeFiles;
+            if (!files.isEmpty()) {
+                text += QStringLiteral("\n本地资料：%1 个文件").arg(files.size());
+            }
         }
     }
     if (!captureNote_.isEmpty() && (current_ < 0 || current_ == int(entries_.size()) - 1)) {

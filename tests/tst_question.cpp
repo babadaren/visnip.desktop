@@ -1,16 +1,22 @@
 #include "core/AppConfig.h"
 #include "core/QuestionAnswer.h"
+#include "core/QuestionKnowledge.h"
+#include "services/OcrService.h"
 #include "services/QuestionAnswerService.h"
 #include "ui/question/QuestionPanel.h"
 
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
+#include <QDir>
+#include <QFile>
+#include <QFont>
 #include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
@@ -179,6 +185,147 @@ private slots:
         QVERIFY(custom.startsWith(QStringLiteral("只给答案")));
         QVERIFY(!custom.contains(Question::defaultPrompt()));
         QVERIFY(custom.contains(QStringLiteral("电路")));
+    }
+
+    void markdownKnowledgeRetrievesRelevantChunkAndBuildsPrompt()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString path = temp.filePath(QStringLiteral("lore.md"));
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(QStringLiteral(
+            "# 逆水寒剧情资料\n\n"
+            "## 连云寨线\n\n"
+            "戚少商是连云寨大当家。顾惜朝与他在连云寨相识，后来因立场与野心走向决裂。\n\n"
+            "## 科举速查\n\n"
+            "上元是农历正月十五。\n\n"
+            "## 无关章节\n\n"
+            "这里只记录与题目完全无关的江湖传闻。\n").toUtf8());
+        file.close();
+        QString error;
+        const Question::MarkdownKnowledgeBase base =
+            Question::MarkdownKnowledgeBase::fromFile(path, &error);
+        QVERIFY2(!base.isEmpty(), qPrintable(error));
+        QCOMPARE(base.title(), QStringLiteral("逆水寒剧情资料"));
+        QCOMPARE(base.chunks().size(), 3);
+        QVERIFY(base.outline().contains(QStringLiteral("连云寨线")));
+
+        const Question::KnowledgeSelection selection =
+            base.retrieve(QStringLiteral("顾惜朝在连云寨与谁相识？\nA. 戚少商\nB. 苏梦枕"));
+        QVERIFY(!selection.isEmpty());
+        QCOMPARE(selection.chunks.first().heading,
+                 QStringLiteral("逆水寒剧情资料 / 连云寨线"));
+        QVERIFY(selection.chunks.first().text.contains(QStringLiteral("戚少商")));
+
+        Question::KnowledgeContext context;
+        context.documentTitle = base.title();
+        context.outline = base.outline();
+        for (int index = 0; index < selection.chunks.size(); ++index) {
+            const auto& chunk = selection.chunks.at(index);
+            context.excerpts += QStringLiteral("### [资料 %1] %2\n%3\n")
+                                     .arg(index + 1)
+                                     .arg(chunk.heading, chunk.text);
+        }
+        context.excerptsAvailable = true;
+        const QString prompt = Question::systemPrompt(
+            QStringLiteral("只给答案"), QStringLiteral("逆水寒端游"), &context);
+        QVERIFY(prompt.contains(QStringLiteral("本地已附加一份参考资料")));
+        QVERIFY(prompt.contains(QStringLiteral("并非所有题目都必须使用这份资料")));
+        QVERIFY(prompt.contains(QStringLiteral("优先依据给出的参考段落")));
+        QVERIFY(prompt.contains(QStringLiteral("顾惜朝")));
+        QVERIFY(prompt.contains(QStringLiteral("逆水寒端游")));
+        context.excerptsAvailable = false;
+        context.excerpts.clear();
+        const QString noMatchPrompt = Question::systemPrompt(QString(), QString(), &context);
+        QVERIFY(noMatchPrompt.contains(QStringLiteral("本次题面没有命中资料正文")));
+        QVERIFY(noMatchPrompt.contains(QStringLiteral("不要声称引用了本地资料")));
+
+        QVERIFY(base.retrieve(QStringLiteral("xyzq12345")).isEmpty());
+        QCOMPARE(Question::readingOrderQuery(
+                     {QStringLiteral(" 第一行 "), QString(), QStringLiteral("第二行")}),
+                 QStringLiteral("第一行\n第二行"));
+    }
+
+    void bundledStoryKnowledgeFindsQuizFacts()
+    {
+        const QString sourceDirectory = QStringLiteral(QT_TESTCASE_SOURCEDIR);
+        const QString path = QDir(sourceDirectory).filePath(
+            QStringLiteral("docs/knowledge/逆水寒端游剧情知识库.md"));
+        QString error;
+        const Question::MarkdownKnowledgeBase base =
+            Question::MarkdownKnowledgeBase::fromFile(path, &error);
+        QVERIFY2(!base.isEmpty(), qPrintable(error));
+        QVERIFY(base.chunks().size() >= 20);
+
+        const auto retrievedText = [&base](const QString& query) {
+            const Question::KnowledgeSelection selection = base.retrieve(query);
+            QStringList text;
+            for (const auto& chunk : selection.chunks) {
+                text.append(chunk.heading);
+                text.append(chunk.text);
+            }
+            return text.join(QLatin1Char('\n'));
+        };
+
+        const QString weapon =
+            retrievedText(QStringLiteral("顾惜朝使用的武器是什么？\nA. 神哭小斧\nB. 长剑"));
+        QVERIFY(weapon.contains(QStringLiteral("神哭小斧")));
+
+        const QString city =
+            retrievedText(QStringLiteral("息红泪是哪个城的城主？"));
+        QVERIFY(city.contains(QStringLiteral("毁诺城")));
+
+        const QString chapter =
+            retrievedText(QStringLiteral(
+                "第一一四回 残烛将烬 张舞解毒药材顺序"));
+        QVERIFY(chapter.contains(QStringLiteral("鹿茸、丹参、茯苓、鹿茸、桔梗")));
+
+        const QString festival =
+            retrievedText(QStringLiteral("天宁节是为哪个皇帝的诞辰而设？"));
+        QVERIFY(festival.contains(QStringLiteral("宋徽宗")));
+    }
+
+    void multipleMarkdownKnowledgeFilesAreMergedForRetrieval()
+    {
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString lorePath = temp.filePath(QStringLiteral("lore.md"));
+        const QString quizPath = temp.filePath(QStringLiteral("quiz.md"));
+        {
+            QFile file(lorePath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QStringLiteral(
+                "# 剧情人物\n\n## 顾惜朝\n\n顾惜朝使用的武器是神哭小斧。\n").toUtf8());
+        }
+        {
+            QFile file(quizPath);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(QStringLiteral(
+                "# 科举资料\n\n## 上元\n\n上元是农历正月十五。\n").toUtf8());
+        }
+
+        QString error;
+        const Question::MarkdownKnowledgeBase combined =
+            Question::MarkdownKnowledgeBase::fromFiles({lorePath, quizPath}, &error);
+        QVERIFY2(!combined.isEmpty(), qPrintable(error));
+        QCOMPARE(combined.sourcePaths().size(), 2);
+        QCOMPARE(combined.title(), QStringLiteral("本地资料（2 个文件）"));
+
+        const auto retrievedText = [&combined](const QString& query) {
+            const Question::KnowledgeSelection selection = combined.retrieve(query);
+            QStringList text;
+            for (const auto& chunk : selection.chunks) {
+                text.append(chunk.heading);
+                text.append(chunk.text);
+            }
+            return text.join(QLatin1Char('\n'));
+        };
+        QVERIFY(retrievedText(QStringLiteral("顾惜朝的武器是什么？"))
+                    .contains(QStringLiteral("神哭小斧")));
+        QVERIFY(retrievedText(QStringLiteral("上元是哪一天？"))
+                    .contains(QStringLiteral("正月十五")));
+        QVERIFY(Question::MarkdownKnowledgeBase::fromFiles({}, &error).isEmpty());
     }
 
     void endpointAcceptsBaseUrlsAndFullEndpoints_data()
@@ -588,6 +735,8 @@ private slots:
             q.model = QStringLiteral("claude-sonnet-5-5");
             q.customPrompt = QStringLiteral("第一行\n第二行");
             q.subjectScope = QStringLiteral("高中数学");
+            q.knowledgeFiles = {QStringLiteral("C:/资料/逆水寒.md"),
+                                QStringLiteral("C:/资料/科举.md")};
             q.timeoutSeconds = 5000;
             q.useSystemProxy = false;
             config.mutableSettings().hotkeys.askQuestion = QKeySequence(Qt::CTRL | Qt::Key_F4);
@@ -616,6 +765,9 @@ private slots:
             QCOMPARE(q.model, QStringLiteral("claude-sonnet-5-5"));
             QCOMPARE(q.customPrompt, QStringLiteral("第一行\n第二行"));
             QCOMPARE(q.subjectScope, QStringLiteral("高中数学"));
+            QCOMPARE(q.knowledgeFiles,
+                     QStringList({QStringLiteral("C:/资料/逆水寒.md"),
+                                  QStringLiteral("C:/资料/科举.md")}));
             QCOMPARE(q.timeoutSeconds, 600);
             QVERIFY(!q.useSystemProxy);
             QCOMPARE(config.settings().hotkeys.askQuestion, QKeySequence(Qt::CTRL | Qt::Key_F4));
@@ -625,10 +777,15 @@ private slots:
             // A plain value written by hand or an older build still loads.
             QSettings raw(file, QSettings::IniFormat);
             raw.setValue(QStringLiteral("question/apiKey"), QStringLiteral("plain-key"));
+            raw.remove(QStringLiteral("question/knowledgeFiles"));
+            raw.setValue(QStringLiteral("question/knowledgeFile"),
+                         QStringLiteral("C:/资料/旧版资料.md"));
             raw.sync();
             AppConfig config;
             config.load();
             QCOMPARE(config.settings().question.apiKey, QStringLiteral("plain-key"));
+            QCOMPARE(config.settings().question.knowledgeFiles,
+                     QStringList({QStringLiteral("C:/资料/旧版资料.md")}));
         }
         qunsetenv("VISNIP_TEST_SETTINGS_FILE");
     }
@@ -671,6 +828,61 @@ private slots:
                                     .value(QStringLiteral("url")).toString();
         const QImage sent = QImage::fromData(QByteArray::fromBase64(dataUrl.section(QLatin1Char(','), 1).toLatin1()));
         QCOMPARE(sent.size(), QSize(420, 180));
+    }
+
+    void serviceUsesLocalKnowledgeForRecognizedQuestion()
+    {
+        QString missing;
+        if (!OcrService::assetsPresent(QStringLiteral("general-v5"), &missing)) {
+            QSKIP(qPrintable(QStringLiteral("OCR assets missing: %1").arg(missing)));
+        }
+
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const QString knowledgeFile = temp.filePath(QStringLiteral("lore.md"));
+        QFile knowledge(knowledgeFile);
+        QVERIFY(knowledge.open(QIODevice::WriteOnly));
+        knowledge.write(QStringLiteral(
+            "# 逆水寒剧情\n\n## 顾惜朝\n\n顾惜朝使用的武器是神哭小斧。\n").toUtf8());
+        knowledge.close();
+
+        FakeModelServer server;
+        QVERIFY(server.listen());
+        server.chunks = {openAiChunk(QStringLiteral("答案：神哭小斧")),
+                         QByteArray("data: [DONE]\n\n")};
+        AppConfig config;
+        configureFor(config, server);
+        config.mutableSettings().question.knowledgeFiles = {knowledgeFile};
+        config.mutableSettings().aiTranslate.fastOcrPackId = QStringLiteral("general-v5");
+
+        QImage question(1000, 150, QImage::Format_RGB32);
+        question.fill(Qt::white);
+        {
+            QPainter painter(&question);
+            QFont font(QStringLiteral("Microsoft YaHei"));
+            font.setPixelSize(42);
+            font.setBold(true);
+            painter.setFont(font);
+            painter.setPen(Qt::black);
+            painter.drawText(QRect(20, 10, 960, 120),
+                             Qt::AlignLeft | Qt::AlignVCenter,
+                             QStringLiteral("顾惜朝使用的武器是什么？"));
+        }
+
+        QuestionAnswerService service(&config);
+        QSignalSpy finished(&service, &QuestionAnswerService::finished);
+        QSignalSpy failed(&service, &QuestionAnswerService::failed);
+        service.ask(question);
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size() + failed.size(), 1, 30000);
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(finished.size(), 1);
+
+        const QJsonObject body = QJsonDocument::fromJson(server.requestBody).object();
+        const QString systemPrompt = body.value(QStringLiteral("messages")).toArray()
+                                         .first().toObject()
+                                         .value(QStringLiteral("content")).toString();
+        QVERIFY(systemPrompt.contains(QStringLiteral("本地已附加一份参考资料")));
+        QVERIFY(systemPrompt.contains(QStringLiteral("神哭小斧")));
     }
 
     void serviceExplainsHttpAndStreamErrors()
@@ -720,6 +932,10 @@ private slots:
         settings.apiKey = QStringLiteral("k");
         settings.model.clear();
         QVERIFY(QuestionAnswerService::configurationProblem(settings).isEmpty());
+        settings.knowledgeFiles = {
+            QStringLiteral("C:/definitely-missing-visnip-lore.md")};
+        QVERIFY(QuestionAnswerService::configurationProblem(settings)
+                    .contains(QStringLiteral("本地资料文件不存在")));
     }
 
     void serviceCancelIsSilent()

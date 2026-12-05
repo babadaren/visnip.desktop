@@ -544,6 +544,24 @@ void AppConfig::load()
         q.model = s.value(QStringLiteral("model"), qd.model).toString().trimmed();
         q.customPrompt = s.value(QStringLiteral("customPrompt"), qd.customPrompt).toString();
         q.subjectScope = s.value(QStringLiteral("subjectScope"), qd.subjectScope).toString().trimmed();
+        QStringList storedFiles;
+        if (s.contains(QStringLiteral("knowledgeFiles"))) {
+            storedFiles = s.value(QStringLiteral("knowledgeFiles")).toStringList();
+        } else {
+            const QString legacyFile =
+                s.value(QStringLiteral("knowledgeFile")).toString().trimmed();
+            if (!legacyFile.isEmpty()) {
+                storedFiles.append(legacyFile);
+            }
+        }
+        q.knowledgeFiles.clear();
+        for (const QString& stored : storedFiles) {
+            const QString path = QDir::cleanPath(stored.trimmed());
+            if (!path.isEmpty() && path != QStringLiteral(".")
+                && !q.knowledgeFiles.contains(path)) {
+                q.knowledgeFiles.append(path);
+            }
+        }
         q.timeoutSeconds = qBound(30, s.value(QStringLiteral("timeoutSeconds"), qd.timeoutSeconds).toInt(), 600);
         q.useSystemProxy = s.value(QStringLiteral("useSystemProxy"), qd.useSystemProxy).toBool();
     }
@@ -664,6 +682,8 @@ bool AppConfig::save()
         s.setValue(QStringLiteral("model"), q.model);
         s.setValue(QStringLiteral("customPrompt"), q.customPrompt);
         s.setValue(QStringLiteral("subjectScope"), q.subjectScope);
+        s.setValue(QStringLiteral("knowledgeFiles"), q.knowledgeFiles);
+        s.remove(QStringLiteral("knowledgeFile"));
         s.setValue(QStringLiteral("timeoutSeconds"), q.timeoutSeconds);
         s.setValue(QStringLiteral("useSystemProxy"), q.useSystemProxy);
     }

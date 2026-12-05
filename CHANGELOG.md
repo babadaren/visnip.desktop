@@ -2,6 +2,12 @@
 
 Visnip was called Vislate before 0.4.0. Earlier versions were developed privately; the public history starts with the first open-source release.
 
+## Unreleased
+
+- AI 解题支持添加多个 UTF-8 Markdown 资料。启用后先在本机 OCR 题面，将各文件按 Markdown 标题分块并跨文件检索相关段落，只把命中内容作为参考资料加入模型提示词；资料未命中时会明确告知模型，不伪造引用。
+- 解题设置将标题和说明置于上方，文件选择单独成行；已添加文件在下方按文件名列出并逐个移除，同时保留旧版单文件配置的自动迁移。
+- 新增《逆水寒端游剧情资料与科举速查》Markdown，覆盖主线一至一一六回题名、核心人物与势力、重要支线/奇遇及常见科举事实。
+
 ## 0.4.6
 
 - 首选项 → 关于 → 更新 no longer shows the release notes. A "查看更新内容" button opens the version's page on GitHub instead.

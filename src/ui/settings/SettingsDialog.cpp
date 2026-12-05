@@ -4,6 +4,7 @@
 #include "core/OcrLanguagePack.h"
 #include "core/PerfLog.h"
 #include "core/QuestionAnswer.h"
+#include "core/QuestionKnowledge.h"
 #include "core/TranslationLanguage.h"
 #include "platform/HotkeyManager.h"
 #include "services/ImageOutputService.h"
@@ -25,8 +26,10 @@
 #include <QComboBox>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDir>
 #include <QUrl>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QKeySequenceEdit>
@@ -2237,6 +2240,79 @@ QWidget* SettingsDialog::createQuestionPage()
         "QPlainTextEdit:focus { border: 1px solid #4F7CFF; }"));
     layout->addWidget(prompt);
 
+    addSectionTitle(layout, QStringLiteral("本地资料"));
+    auto* knowledgeTitle =
+        labelWithRole(QStringLiteral("剧情知识库"), QStringLiteral("SettingsRowTitle"));
+    knowledgeTitle->setObjectName(QStringLiteral("VisnipSettingsQuestionKnowledgeTitle"));
+    layout->addWidget(knowledgeTitle);
+    auto* knowledgeHint = labelWithRole(
+        QStringLiteral(
+            "可添加多个 UTF-8 Markdown 文件。获取答案时会先在本机识别题面并检索相关章节，"
+            "只把命中的正文加入提示词，不会整篇上传。"),
+        QStringLiteral("SettingsRowDescription"));
+    knowledgeHint->setObjectName(QStringLiteral("VisnipSettingsQuestionKnowledgeHint"));
+    knowledgeHint->setWordWrap(true);
+    layout->addWidget(knowledgeHint);
+    layout->addSpacing(4);
+
+    auto* knowledgeActionRow = new QHBoxLayout;
+    knowledgeActionRow->setContentsMargins(0, 4, 0, 6);
+    knowledgeActionRow->setSpacing(10);
+    auto* importKnowledge = new QPushButton(QStringLiteral("添加 Markdown 文件"));
+    importKnowledge->setObjectName(QStringLiteral("VisnipSettingsQuestionKnowledgeAdd"));
+    importKnowledge->setAutoDefault(false);
+    importKnowledge->setCursor(Qt::PointingHandCursor);
+    importKnowledge->setStyleSheet(QStringLiteral(
+        "QPushButton#VisnipSettingsQuestionKnowledgeAdd {"
+        " min-height: 28px; max-height: 28px; padding: 0 11px;"
+        " border: 1px solid #3567E8; border-radius: 5px;"
+        " background: #3567E8; color: #FFFFFF; font-size: 12px; font-weight: 600; }"
+        "QPushButton#VisnipSettingsQuestionKnowledgeAdd:hover {"
+        " background: #2858D4; border-color: #2858D4; }"
+        "QPushButton#VisnipSettingsQuestionKnowledgeAdd:pressed {"
+        " background: #234EC2; border-color: #234EC2; }"
+        "QPushButton#VisnipSettingsQuestionKnowledgeAdd:focus {"
+        " border: 1px solid #7C9CF0; }"));
+    auto* knowledgeFormats =
+        labelWithRole(QStringLiteral("支持 .md / .markdown，可一次选择多个文件"),
+                      QStringLiteral("VisnipHintLabel"));
+    knowledgeActionRow->addWidget(importKnowledge);
+    knowledgeActionRow->addWidget(knowledgeFormats, 1);
+    layout->addLayout(knowledgeActionRow);
+
+    questionKnowledgeEmpty_ =
+        labelWithRole(QStringLiteral("还没有添加资料文件。"),
+                      QStringLiteral("VisnipHintLabel"));
+    questionKnowledgeEmpty_->setObjectName(
+        QStringLiteral("VisnipSettingsQuestionKnowledgeEmpty"));
+    questionKnowledgeEmpty_->setAlignment(Qt::AlignCenter);
+    questionKnowledgeEmpty_->setMinimumHeight(34);
+    questionKnowledgeEmpty_->setStyleSheet(QStringLiteral(
+        "QLabel { background: transparent; border: none;"
+        " color: #667085; padding: 4px 0; }"));
+    layout->addWidget(questionKnowledgeEmpty_);
+
+    questionKnowledgeFiles_ = new QWidget;
+    questionKnowledgeFiles_->setObjectName(
+        QStringLiteral("VisnipSettingsQuestionKnowledgeFiles"));
+    questionKnowledgeFileRows_ = new QVBoxLayout(questionKnowledgeFiles_);
+    questionKnowledgeFileRows_->setContentsMargins(0, 0, 0, 0);
+    questionKnowledgeFileRows_->setSpacing(4);
+    layout->addWidget(questionKnowledgeFiles_);
+
+    layout->addSpacing(4);
+    questionKnowledgeStatus_ =
+        labelWithRole(QString(), QStringLiteral("VisnipHintLabel"));
+    questionKnowledgeStatus_->setObjectName(
+        QStringLiteral("VisnipSettingsQuestionKnowledgeStatus"));
+    questionKnowledgeStatus_->setWordWrap(true);
+    questionKnowledgeStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(questionKnowledgeStatus_);
+
+    connect(importKnowledge, &QPushButton::clicked, this,
+            &SettingsDialog::addQuestionKnowledgeFiles);
+    rebuildQuestionKnowledgeFiles();
+
     addSectionTitle(layout, QStringLiteral("网络"));
     auto* timeout = new QSpinBox;
     timeout->setObjectName(QStringLiteral("VisnipSettingsQuestionTimeout"));
@@ -2346,6 +2422,168 @@ QWidget* SettingsDialog::createQuestionPage()
 
     layout->addStretch();
     return page;
+}
+
+void SettingsDialog::addQuestionKnowledgeFiles()
+{
+    if (!questionKnowledgeFiles_) {
+        return;
+    }
+    QString initial = QDir(QCoreApplication::applicationDirPath())
+                          .filePath(QStringLiteral("docs/knowledge"));
+    const QStringList existing =
+        config_->settings().question.knowledgeFiles;
+    if (!existing.isEmpty()) {
+        initial = QFileInfo(existing.back()).absolutePath();
+    } else if (!QFileInfo(initial).isDir()) {
+        initial = QDir::homePath();
+    }
+    const QStringList chosen = QFileDialog::getOpenFileNames(
+        this, QStringLiteral("添加剧情 Markdown"), initial,
+        QStringLiteral("Markdown 文档 (*.md *.markdown)"));
+    if (chosen.isEmpty()) {
+        return;
+    }
+
+    QStringList files = existing;
+    QStringList rejected;
+    for (const QString& selected : chosen) {
+        if (files.size() >= Question::MarkdownKnowledgeBase::kMaxFiles) {
+            rejected.append(QStringLiteral("最多添加 %1 个文件")
+                                .arg(Question::MarkdownKnowledgeBase::kMaxFiles));
+            break;
+        }
+        const QString path = QFileInfo(selected).absoluteFilePath();
+        if (files.contains(path)) {
+            continue;
+        }
+        QString error;
+        if (Question::MarkdownKnowledgeBase::fromFile(path, &error).isEmpty()) {
+            rejected.append(QStringLiteral("%1：%2")
+                                .arg(QFileInfo(path).fileName(), error));
+            continue;
+        }
+        files.append(path);
+    }
+    if (files != existing) {
+        config_->mutableSettings().question.knowledgeFiles = files;
+        scheduleSave();
+    }
+    rebuildQuestionKnowledgeFiles();
+    if (!rejected.isEmpty()) {
+        questionKnowledgeStatus_->setText(
+            QStringLiteral("以下文件未添加：%1").arg(rejected.join(QStringLiteral("；"))));
+        questionKnowledgeStatus_->setStyleSheet(QStringLiteral("color: #B42318;"));
+    }
+}
+
+void SettingsDialog::removeQuestionKnowledgeFile(const QString& path)
+{
+    QStringList files = config_->settings().question.knowledgeFiles;
+    if (files.removeAll(path) == 0) {
+        return;
+    }
+    config_->mutableSettings().question.knowledgeFiles = files;
+    scheduleSave();
+    rebuildQuestionKnowledgeFiles();
+}
+
+void SettingsDialog::rebuildQuestionKnowledgeFiles()
+{
+    if (!questionKnowledgeFiles_ || !questionKnowledgeEmpty_
+        || !questionKnowledgeStatus_) {
+        return;
+    }
+    if (!questionKnowledgeFileRows_) {
+        return;
+    }
+    while (QLayoutItem* item = questionKnowledgeFileRows_->takeAt(0)) {
+        if (QWidget* widget = item->widget()) {
+            widget->hide();
+            widget->deleteLater();
+        }
+        delete item;
+    }
+    const QStringList files = config_->settings().question.knowledgeFiles;
+    questionKnowledgeEmpty_->setVisible(files.isEmpty());
+    questionKnowledgeFiles_->setVisible(!files.isEmpty());
+    if (files.isEmpty()) {
+        questionKnowledgeStatus_->setText(QStringLiteral(
+            "尚未添加文件。启用后，程序只在本机读取并检索这些 Markdown。"));
+        questionKnowledgeStatus_->setStyleSheet(QString());
+        return;
+    }
+
+    int totalChunks = 0;
+    int totalCharacters = 0;
+    QStringList invalid;
+    for (const QString& path : files) {
+        const QFileInfo info(path);
+        QString error;
+        const Question::MarkdownKnowledgeBase document =
+            Question::MarkdownKnowledgeBase::fromFile(path, &error);
+        const bool valid = !document.isEmpty();
+        if (valid) {
+            totalChunks += int(document.chunks().size());
+            totalCharacters += document.characterCount();
+        } else {
+            invalid.append(QStringLiteral("%1：%2").arg(info.fileName(), error));
+        }
+
+        auto* row = new QWidget(questionKnowledgeFiles_);
+        row->setObjectName(QStringLiteral("VisnipQuestionKnowledgeFileRow"));
+        row->setFixedHeight(28);
+        auto* rowLayout = new QHBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        rowLayout->setSpacing(4);
+        auto* name = new QLabel(info.fileName(), row);
+        name->setObjectName(QStringLiteral("VisnipQuestionKnowledgeFileName"));
+        name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        name->setToolTip(valid ? path : QStringLiteral("%1\n%2").arg(path, error));
+        name->setStyleSheet(valid
+                                ? QStringLiteral("color: #344054; font-size: 12px;")
+                                : QStringLiteral("color: #B42318;"));
+        auto* remove = new QPushButton(QStringLiteral("移除"), row);
+        remove->setObjectName(QStringLiteral("VisnipSettingsQuestionKnowledgeRemove"));
+        remove->setToolTip(QStringLiteral("移除 %1").arg(info.fileName()));
+        remove->setAccessibleName(remove->toolTip());
+        remove->setCursor(Qt::PointingHandCursor);
+        remove->setAutoDefault(false);
+        remove->setMinimumWidth(40);
+        remove->setStyleSheet(QStringLiteral(
+            "QPushButton#VisnipSettingsQuestionKnowledgeRemove {"
+            " min-height: 24px; max-height: 24px; padding: 0 5px;"
+            " background: transparent; border: none; color: #667085;"
+            " font-size: 12px; }"
+            "QPushButton#VisnipSettingsQuestionKnowledgeRemove:hover {"
+            " color: #B42318; background: transparent; }"
+            "QPushButton#VisnipSettingsQuestionKnowledgeRemove:pressed {"
+            " color: #912018; background: transparent; }"
+            "QPushButton#VisnipSettingsQuestionKnowledgeRemove:focus {"
+            " border: none; border-radius: 4px;"
+            " background: #F2F6FC; color: #3567E8; }"));
+        connect(remove, &QPushButton::clicked, this,
+                [this, path]() { removeQuestionKnowledgeFile(path); });
+        rowLayout->addWidget(name, 1);
+        rowLayout->addWidget(remove, 0, Qt::AlignVCenter);
+        questionKnowledgeFileRows_->addWidget(row);
+    }
+
+    if (!invalid.isEmpty()) {
+        questionKnowledgeStatus_->setText(QStringLiteral(
+            "已添加 %1 个文件，其中 %2 个无法读取：%3")
+                                              .arg(files.size())
+                                              .arg(invalid.size())
+                                              .arg(invalid.join(QStringLiteral("；"))));
+        questionKnowledgeStatus_->setStyleSheet(QStringLiteral("color: #B42318;"));
+        return;
+    }
+    questionKnowledgeStatus_->setText(
+        QStringLiteral("已添加 %1 个文件 · %2 个检索段落 · %3 字")
+            .arg(files.size())
+            .arg(totalChunks)
+            .arg(totalCharacters));
+    questionKnowledgeStatus_->setStyleSheet(QStringLiteral("color: #027A48;"));
 }
 
 QWidget* SettingsDialog::createHotkeyPage()

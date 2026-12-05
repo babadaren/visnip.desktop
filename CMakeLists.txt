@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Visnip
-    VERSION 0.4.7
+    VERSION 0.4.8
     DESCRIPTION "Visnip lightweight screenshot and pin tool"
     LANGUAGES CXX
 )

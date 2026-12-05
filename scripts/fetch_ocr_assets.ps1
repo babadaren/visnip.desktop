@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $ortVersion = '1.22.0'
+$ortPackageHash = 'd571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebb417986a'
 $ortDir = Join-Path $root 'third_party\onnxruntime'
 $ocrDir = Join-Path $root 'third_party\ocr'
 $recDir = Join-Path $ocrDir 'rec'
@@ -116,19 +117,26 @@ foreach ($packId in $Packs) {
 }
 
 if (-not (Test-Path "$ortDir\bin\onnxruntime.dll")) {
-    $zip = Join-Path $env:TEMP "onnxruntime-win-x64-$ortVersion.zip"
+    $zip = Join-Path $env:TEMP "microsoft.ml.onnxruntime.$ortVersion.zip"
     $extract = Join-Path $env:TEMP "onnxruntime-extract-$ortVersion"
     Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $extract -Recurse -Force -ErrorAction SilentlyContinue
-    curl.exe -fL --retry 3 --connect-timeout 20 -o $zip "https://github.com/microsoft/onnxruntime/releases/download/v$ortVersion/onnxruntime-win-x64-$ortVersion.zip"
+    $packageUrl = "https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/$ortVersion/microsoft.ml.onnxruntime.$ortVersion.nupkg"
+    curl.exe -fL --retry 3 --connect-timeout 20 -o $zip $packageUrl
     if ($LASTEXITCODE -ne 0) { throw 'onnxruntime download failed' }
+    $actualHash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualHash -ne $ortPackageHash) {
+        throw "onnxruntime package hash mismatch: $actualHash"
+    }
     Expand-Archive -Force $zip $extract
-    $source = Join-Path $extract "onnxruntime-win-x64-$ortVersion"
-    Copy-Item "$source\lib\onnxruntime.dll" "$ortDir\bin\" -Force
-    Copy-Item "$source\lib\onnxruntime_providers_shared.dll" "$ortDir\bin\" -Force
-    Copy-Item "$source\include\onnxruntime_c_api.h" "$ortDir\include\" -Force
-    Copy-Item "$source\LICENSE" "$ortDir\LICENSE" -Force
-    Copy-Item "$source\VERSION_NUMBER" "$ortDir\VERSION_NUMBER" -Force
+    $native = Join-Path $extract "runtimes\win-x64\native"
+    Copy-Item "$native\onnxruntime.dll" "$ortDir\bin\" -Force
+    Copy-Item "$native\onnxruntime_providers_shared.dll" "$ortDir\bin\" -Force
+    Copy-Item (Join-Path $extract "build\native\include\onnxruntime_c_api.h") "$ortDir\include\" -Force
+    Copy-Item (Join-Path $extract "LICENSE") "$ortDir\LICENSE" -Force
+    [System.IO.File]::WriteAllText(
+        (Join-Path $ortDir 'VERSION_NUMBER'), $ortVersion + "`n",
+        [System.Text.UTF8Encoding]::new($false))
     Remove-Item -LiteralPath $extract -Recurse -Force
     Remove-Item -LiteralPath $zip -Force
 } else {

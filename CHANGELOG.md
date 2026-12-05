@@ -2,6 +2,10 @@
 
 Visnip was called Vislate before 0.4.0. Earlier versions were developed privately; the public history starts with the first open-source release.
 
+## 0.4.8
+
+- Fixed clean Windows builds and releases when the OCR asset cache is empty: ONNX Runtime is now downloaded from the hash-verified `Microsoft.ML.OnnxRuntime` NuGet package because the previous GitHub binary archive is no longer available.
+
 ## 0.4.7
 
 - AI 解题支持添加多个 UTF-8 Markdown 资料。启用后先在本机 OCR 题面，将各文件按 Markdown 标题分块并跨文件检索相关段落，只把命中内容作为参考资料加入模型提示词；资料未命中时会明确告知模型，不伪造引用。

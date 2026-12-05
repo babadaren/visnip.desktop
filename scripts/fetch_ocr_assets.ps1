@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $ortVersion = '1.22.0'
-$ortPackageHash = 'd571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebb417986a'
+$ortPackageHash = 'd571e63a2329baacb713f441e65ad75284de354db6e1ac435fe4bebbb417986a'
 $ortDir = Join-Path $root 'third_party\onnxruntime'
 $ocrDir = Join-Path $root 'third_party\ocr'
 $recDir = Join-Path $ocrDir 'rec'

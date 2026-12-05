@@ -2,6 +2,10 @@
 
 Visnip was called Vislate before 0.4.0. Earlier versions were developed privately; the public history starts with the first open-source release.
 
+## 0.4.9
+
+- Fixed the complete SHA-256 value for the NuGet-delivered ONNX Runtime 1.22.0 package used by clean Windows release builds.
+
 ## 0.4.8
 
 - Fixed clean Windows builds and releases when the OCR asset cache is empty: ONNX Runtime is now downloaded from the hash-verified `Microsoft.ML.OnnxRuntime` NuGet package because the previous GitHub binary archive is no longer available.
